@@ -224,7 +224,6 @@ class SimulationJobAdministrator:
                     shutil.copy2(src, dst)
                 else:
                     raise RuntimeError(f"cannot build the sandbox image: {src} not found")
-            _keep_newest_wheel(os.path.join(context, "resources", "third_party"), "sedna")
             # another index for the requirements, such as the CPU-only PyTorch wheels
             index = (f" --extra-index-url '{profile.pip_extra_index_url}'"
                      if profile.pip_extra_index_url else "")
