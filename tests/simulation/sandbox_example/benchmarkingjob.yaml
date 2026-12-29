@@ -31,5 +31,6 @@ benchmarkingjob:
     system_metrics: "all"
   # the edge device: the paradigm's memory/CPU defaults, and a constrained network
   device_simulation:
+    max_memory_mb: 6144
     network_bandwidth_mbps: 50
     network_latency_ms: 20
