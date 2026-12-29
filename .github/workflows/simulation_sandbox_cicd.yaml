@@ -1,0 +1,116 @@
+name: "Simulation Sandbox Verification"
+
+# Runs the sandbox example in a simulation cluster on the runner: Ianvs builds a cluster
+# with a KubeEdge edge node, runs the example's three test cases as Jobs on the edge node,
+# ranks them and removes the cluster. A change that breaks the sandbox fails here.
+
+# Measurement copy of the workflow in 939fdea by Pragnya Khandelwal, for kubeedge/ianvs#1164.
+# It runs on every push to a sandbox-ci-* branch of a fork.
+on:
+  push:
+    branches: [ 'sandbox-ci-*' ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: simulation-sandbox-${{ github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  sandbox-example:
+    if: ${{ github.event_name != 'schedule' || github.repository == 'kubeedge/ianvs' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      KIND_VERSION: v0.32.0
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Measure before the run
+        run: |
+          mkdir -p measure
+          {
+            echo "runner image: ${ImageOS} ${ImageVersion}"
+            docker version --format 'Docker {{.Server.Version}}'
+            docker info --format 'Docker data: {{.DockerRootDir}}'
+            nproc
+            free -m
+            df -h
+            docker system df
+          } | tee measure/before.txt
+          # used and free bytes of the root disk, every 5 seconds until the job ends
+          echo "time,used,free" > measure/disk.csv
+          while true; do
+            echo "$(date +%s),$(df -B1 --output=used,avail / | tail -1 | xargs | tr ' ' ,)"
+            sleep 5
+          done >> measure/disk.csv 2> /dev/null < /dev/null &
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.8'
+
+      - name: Install Ianvs
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install resources/third_party/sedna-0.6.0.1-py3-none-any.whl
+          python -m pip install -e . --no-deps
+          python -m pip install pytest
+
+      - name: Unit tests of the sandbox
+        run: python -m pytest tests/simulation -q
+
+      - name: Install kind
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install -m 0755 kind /usr/local/bin/kind
+          kind version
+          docker version --format 'Docker {{.Server.Version}}'
+          nproc
+          free -m
+
+      - name: Run the sandbox example
+        run: ianvs -f tests/simulation/sandbox_example/benchmarkingjob.yaml
+
+      - name: Check the leaderboard
+        run: python tests/simulation/sandbox_example/check_result.py ./workspace/sandbox_example
+
+      - name: Check that the cluster is removed
+        run: |
+          clusters="$(kind get clusters 2>/dev/null)"
+          if [ -n "${clusters}" ]; then
+            echo "clusters left after the run: ${clusters}"
+            exit 1
+          fi
+
+      - name: Measure after the run
+        if: ${{ always() }}
+        run: |
+          {
+            df -h
+            free -m
+            docker system df
+            docker images
+            docker ps -a
+            kind get clusters
+          } 2>&1 | tee measure/after.txt
+          awk -F, 'NR == 2 { start = $2; first = $3; low = $3 }
+            NR > 1 { if ($2 > peak) peak = $2; if ($3 < low) low = $3 }
+            END { printf "disk free at start: %.2f GB\npeak disk added: %.2f GB\n", first / 1e9, (peak - start) / 1e9
+                  printf "lowest free disk: %.2f GB\nsamples: %d\n", low / 1e9, NR - 1 }' \
+            measure/disk.csv | tee measure/summary.txt
+
+      - name: Keep the logs of the test cases
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sandbox-example-workspace
+          path: |
+            workspace/sandbox_example/**/rank/*.csv
+            workspace/sandbox_example/**/sandbox.log
+            workspace/sandbox_example/**/sandbox_result.json
+            measure/
+          if-no-files-found: ignore
+          retention-days: 14
