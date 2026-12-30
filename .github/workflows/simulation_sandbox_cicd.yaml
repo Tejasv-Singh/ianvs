@@ -21,7 +21,7 @@ jobs:
   sandbox-example:
     if: ${{ github.event_name != 'schedule' || github.repository == 'kubeedge/ianvs' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 150
     env:
       KIND_VERSION: v0.32.0
     steps:
@@ -71,11 +71,32 @@ jobs:
           nproc
           free -m
 
-      - name: Run the sandbox example
-        run: ianvs -f tests/simulation/sandbox_example/benchmarkingjob.yaml
+      # the full dataset's documented link is dead, so this is the README's synthetic one
+      - name: Make the curb-detection smoke dataset
+        run: |
+          sudo mkdir -p /ianvs && sudo chown "$(id -un)" /ianvs
+          python -m pip install numpy pillow
+          python examples/cityscapes-synthia/lifelong_learning_bench/curb-detection/scripts/02_prepare_dataset.py \
+            --smoke --dataset-root /ianvs/dataset/curb-detection
+          du -sb /ianvs/dataset | tee measure/dataset.txt
 
+      - name: Run curb-detection in the sandbox
+        run: |
+          ianvs -f examples/cityscapes-synthia/lifelong_learning_bench/curb-detection/benchmarkingjob.yaml \
+                -s tests/simulation/curb_detection/sandbox.yaml
+
+      # Ianvs exits 0 even when a test case fails, so read the leaderboard
       - name: Check the leaderboard
-        run: python tests/simulation/sandbox_example/check_result.py ./workspace/sandbox_example
+        run: |
+          python - <<'EOF'
+          import csv, glob, sys
+          files = glob.glob("/ianvs/lifelong_learning_bench/workspace/**/rank/all_rank.csv", recursive=True)
+          rows = [row for name in files for row in csv.DictReader(open(name))]
+          for row in rows:
+              print(row)
+          if not rows or any(row.get("status") != "SUCCESS" for row in rows):
+              sys.exit("FAIL: curb-detection did not end as SUCCESS")
+          EOF
 
       - name: Check that the cluster is removed
         run: |
@@ -93,6 +114,7 @@ jobs:
             free -m
             docker system df
             docker images
+            du -sh /ianvs
             docker ps -a
             kind get clusters
           } 2>&1 | tee measure/after.txt
@@ -106,11 +128,11 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: sandbox-example-workspace
+          name: curb-detection-workspace
           path: |
-            workspace/sandbox_example/**/rank/*.csv
-            workspace/sandbox_example/**/sandbox.log
-            workspace/sandbox_example/**/sandbox_result.json
+            /ianvs/lifelong_learning_bench/workspace/**/rank/*.csv
+            /ianvs/lifelong_learning_bench/workspace/**/sandbox.log
+            /ianvs/lifelong_learning_bench/workspace/**/sandbox_result.json
             measure/
           if-no-files-found: ignore
           retention-days: 14
